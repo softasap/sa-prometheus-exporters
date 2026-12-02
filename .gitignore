@@ -22,3 +22,5 @@ auto-patch.sh
 graphify-out/
 opencode.json
 zcode.json
+AGENTS.md
+CLAUDE.md

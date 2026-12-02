@@ -1,33 +1,72 @@
 ---
-# Verify playbook for the docker scenario (no service checks — containers
-# typically run this role with docker_test defined, which skips services).
-- name: Verify role under test (docker)
+# Verify playbook for the docker scenario: INSTALL-ONLY.
+# Containers run with docker_test defined → the role skips service startup
+# (tasks_startup) and no systemd exists as PID 1, so nothing is "running".
+# What this covers: every exporter in the docker converge set downloads,
+# unpacks, links and reports the pinned version — catching URL, layout and
+# binary-name breakage fast in CI. Live /metrics acceptance stays in the
+# libvirt default scenario (molecule/default/verify.yml).
+- name: Verify role under test (docker, install-only)
   hosts: all
-  gather_facts: true
+  gather_facts: false
   become: true
+  vars:
+    exporters_dir: /opt/prometheus/exporters
   tasks:
     - name: Verify | Display role under test
       ansible.builtin.debug:
         var: role_under_test
 
-    - name: Verify | node_exporter reports its version
-      ansible.builtin.shell: /opt/prometheus/exporters/node_exporter/node_exporter --version 2>&1
-      register: node_version
-      changed_when: false
+    - name: Verify | Exporter binaries exist
+      ansible.builtin.stat:
+        path: "{{ exporters_dir }}/{{ item.dir }}/{{ item.bin }}"
+      register: install_only_bins
+      loop:
+        - { name: node, dir: node_exporter, bin: node_exporter }
+        - { name: redis, dir: redis_exporter, bin: redis_exporter }
+        - { name: blackbox, dir: blackbox_exporter, bin: blackbox_exporter }
+        - { name: ssl, dir: ssl_exporter, bin: ssl_exporter }
 
-    - name: Verify | Assert node_exporter version matches pin
+    - name: Verify | Assert exporter binaries installed
       ansible.builtin.assert:
         that:
-          - "'1.13.1' in node_version.stdout"
-        fail_msg: "node_exporter version mismatch: {{ node_version.stdout }}"
+          - item.stat.exists
+          - item.stat.executable
+        fail_msg: "{{ item.item.name }} exporter binary missing: {{ exporters_dir }}/{{ item.item.dir }}/{{ item.item.bin }}"
+        success_msg: "{{ item.item.name }} exporter installed"
+      loop: "{{ install_only_bins.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
 
-    - name: Verify | redis_exporter reports its version
-      ansible.builtin.shell: /opt/prometheus/exporters/redis_exporter/redis_exporter --version 2>&1
-      register: redis_version
+    - name: Verify | Exporter versions match pins
+      ansible.builtin.shell: >-
+        {{ exporters_dir }}/{{ item.dir }}/{{ item.bin }} --version 2>&1
+      register: install_only_versions
       changed_when: false
+      loop:
+        - { name: node, dir: node_exporter, bin: node_exporter, pin: "1.13.1" }
+        - { name: redis, dir: redis_exporter, bin: redis_exporter, pin: "1.99.0" }
+        - { name: blackbox, dir: blackbox_exporter, bin: blackbox_exporter, pin: "0.29.1" }
+        - { name: ssl, dir: ssl_exporter, bin: ssl_exporter, pin: "2.4.3" }
 
-    - name: Verify | Assert redis_exporter version matches pin
+    - name: Verify | Assert versions
       ansible.builtin.assert:
         that:
-          - "'1.99.0' in redis_version.stdout"
-        fail_msg: "redis_exporter version mismatch: {{ redis_version.stdout }}"
+          - item.item.pin in item.stdout
+        fail_msg: "{{ item.item.name }} version mismatch: {{ item.stdout }}"
+        success_msg: "{{ item.item.name }} {{ item.item.pin }} pinned OK"
+      loop: "{{ install_only_versions.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Verify | Exporter config dir exists
+      ansible.builtin.stat:
+        path: /etc/prometheus/exporters
+      register: install_only_configdir
+
+    - name: Verify | Assert config dir present
+      ansible.builtin.assert:
+        that:
+          - install_only_configdir.stat.isdir
+        fail_msg: /etc/prometheus/exporters missing
+        success_msg: config dir present

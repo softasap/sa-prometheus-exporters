@@ -1,6 +1,7 @@
 ---
 - name: Converge
   hosts: all
+  become: true
 
   pre_tasks:
     - name: Display role under test
@@ -15,14 +16,121 @@
       ansible.builtin.set_fact:
         remote_ip_address: "{{ ansible_host }}"
 
-    - name: Include default vars
+    - name: Include acceptance vars
       ansible.builtin.include_vars:
         file: "vars/molecule_vars.yml"
+      # rocky9: sa_docker has no RedHat path and compose targets are not
+      # started there — only the standalone exporter list applies.
+      when: ansible_os_family == 'Debian'
+
+    - name: Include standalone acceptance vars (rocky9)
+      ansible.builtin.include_vars:
+        file: "vars/molecule_vars_rocky.yml"
+      when: ansible_os_family == 'RedHat'
+
+    # --- Acceptance targets ---------------------------------------------
+    # Docker via softasap.sa_docker (Debian family only — the role has no
+    # RedHat path, and rocky9 runs the standalone exporter set which needs
+    # no compose targets; see vars/molecule_vars_rocky.yml).
+    - name: Acceptance | Install docker (Debian family, softasap.sa_docker)
+      ansible.builtin.include_role:
+        name: softasap.sa_docker
+      when: ansible_os_family == 'Debian'
+
+    - name: Acceptance | Install monit + compose wait tools
+      ansible.builtin.package:
+        name:
+          - monit
+          - curl
+        state: present
+        update_cache: true
+        cache_valid_time: 86400
+      when: ansible_os_family == 'Debian'
+
+    - name: Acceptance | Place monit httpd config
+      ansible.builtin.copy:
+        src: monitrc
+        dest: /etc/monit/monitrc      # Debian/Ubuntu layout
+        mode: "0600"
+      register: monit_httpd_config
+      when: ansible_os_family == 'Debian'
+
+    - name: Acceptance | Ensure monit running
+      ansible.builtin.systemd:
+        name: monit
+        state: started
+        enabled: true
+      when: ansible_os_family == 'Debian'
+
+    - name: Acceptance | Restart monit on config change
+      ansible.builtin.systemd:
+        name: monit
+        state: restarted
+      when: ansible_os_family == 'Debian' and monit_httpd_config is changed
+
+    - name: Acceptance | Place compose stack + configs
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: /tmp/acceptance/
+        mode: "0644"
+      loop:
+        - docker-compose.yml
+        - nginx-stub.conf
+        - httpd-status.conf
+        - blackbox.yml
+        - sql_exporter.yml
+
+    - name: Acceptance | Wait for docker daemon (Debian family; rocky9 has no docker)
+      ansible.builtin.command: docker info
+      register: docker_ready
+      until: docker_ready.rc == 0
+      retries: 12
+      delay: 5
+      changed_when: false
+      when: ansible_os_family == 'Debian'
+
+    # Slim the VM image store: default box disk is 8.7GB and the full
+    # acceptance stack (mysql+mongo+postgres+...) needs the room. Image
+    # prune only — never `compose down` here: tearing the stack down every
+    # run would make the `up` task report changed and break idempotence.
+    # Orphan cleanup rides on `up --remove-orphans` below.
+    - name: Acceptance | Prune stale images
+      ansible.builtin.shell: docker image prune -af --filter "until=48h" || true
+      changed_when: false
+      when: ansible_os_family == 'Debian'
+
+    - name: Acceptance | Start compose targets
+      ansible.builtin.command:
+        cmd: docker compose -f /tmp/acceptance/docker-compose.yml
+             --project-directory /tmp/acceptance up -d --wait --remove-orphans
+      register: compose_up
+      # `up` prints Started/Created/Recreated/Pulled only when it acts; a
+      # steady stack reporting Running containers must not count as changed.
+      changed_when: >-
+        'Started' in compose_up.stdout or 'Created' in compose_up.stdout or
+        'Recreated' in compose_up.stdout or 'Pulled' in compose_up.stdout or
+        'Started' in compose_up.stderr or 'Created' in compose_up.stderr or
+        'Recreated' in compose_up.stderr or 'Pulled' in compose_up.stderr
+      when: ansible_os_family == 'Debian'
+
+    - name: Acceptance | Pre-create exporter config dir (role owns it later)
+      ansible.builtin.file:
+        path: /etc/prometheus/exporters
+        state: directory
+        mode: "0770"
+
+    - name: Acceptance | Place exporter configs (blackbox, sql)
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - src: blackbox.yml
+          dest: /etc/prometheus/exporters/blackbox_exporter.yml
+        - src: sql_exporter.yml
+          dest: /etc/prometheus/exporters/sql_exporter.yml
 
   tasks:
     - name: Apply role under test
       ansible.builtin.include_role:
         name: "{{ role_under_test }}"
-
-  # - name: Apply box play
-  #   ansible.builtin.import_playbook: ../../playbook.yml

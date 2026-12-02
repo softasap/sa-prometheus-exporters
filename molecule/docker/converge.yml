@@ -5,9 +5,15 @@
 
   vars:
     ansible_python_interpreter: auto
+    # Install-only set (Core 4): standalone exporters, no DB/service
+    # targets needed. docker_test skips service startup (tasks_startup),
+    # so this is pure install coverage — live scrape stays in the
+    # libvirt acceptance suite (molecule/default).
     prometheus_exporters:
       - name: node
       - name: redis
+      - name: blackbox
+      - name: ssl
 
   pre_tasks:
     - name: Display role under test

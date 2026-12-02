@@ -1,0 +1,97 @@
+# Acceptance targets for exporter scrape tests, run INSIDE the molecule VMs
+# (installed by converge pre-tasks via docker compose). Exporters on the VM
+# host scrape these over 127.0.0.1 mapped ports.
+# Managed by molecule converge — not used outside molecule.
+services:
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: exportertest
+    ports:
+      - "127.0.0.1:3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pexportertest"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: exportertest
+      POSTGRES_PASSWORD: exportertest
+      POSTGRES_DB: exportertest
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U exportertest"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  memcached:
+    image: memcached:1.6-alpine
+    ports:
+      - "127.0.0.1:11211:11211"
+    # no healthcheck: image lacks curl/nc; --wait treats it as up on running
+
+  mongodb:
+    image: mongo:8
+    ports:
+      - "127.0.0.1:27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # elasticsearch: intentionally NOT in the acceptance stack — ES 8.x
+  # single-node needs >2GB and gets OOM-killed (exit 137) on the 2048MB
+  # molecule VMs; elasticsearch_exporter stays covered by binary+config
+  # asserts. Add a dedicated high-memory scenario if live ES scrape is
+  # ever required.
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "127.0.0.1:8113:8113"
+    # stub_status server matching the role's templates/nginx vhost
+    volumes:
+      - ./nginx-stub.conf:/etc/nginx/conf.d/stub.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:8113/stub_status || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  httpd:
+    image: httpd:2.4-alpine
+    ports:
+      - "127.0.0.1:8080:80"
+    # mod_status on /server-status — apache_exporter scrapes the same URI:
+    # --scrape_uri http://127.0.0.1:8080/server-status?auto
+    volumes:
+      - ./httpd-status.conf:/usr/local/apache2/conf/extra/status.conf:ro
+    command: ["httpd-foreground", "-c", "Include conf/extra/status.conf"]
+    # no healthcheck: image lacks curl; --wait treats it as up on running
+
+  php-fpm:
+    image: php:8.3-fpm-alpine
+    ports:
+      - "127.0.0.1:9000:9000"
+    # pm.status_path = /status via CLI config append in entrypoint
+    command: >
+      sh -c "echo 'pm.status_path = /status' >> /usr/local/etc/php-fpm.d/zz-docker.conf
+      && exec php-fpm"
+    # no healthcheck: fastcgi status needs cgi-fcgi which the image lacks

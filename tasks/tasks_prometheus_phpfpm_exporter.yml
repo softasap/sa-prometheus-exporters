@@ -25,11 +25,23 @@
   tags:
     - prometheus
 
+- name: Prometheus PHP-FPM Exporter | create versioned directory
+  ansible.builtin.file:
+    path: "{{ prometheus_exporters_dir }}/phpfpm_exporter-{{ prometheus_phpfpm_exporter_version }}.linux-amd64"
+    state: directory
+    owner: "{{ phpfpm_exporter_user }}"
+    group: "{{ phpfpm_exporter_group }}"
+    mode: "u=rwx,g=rx,o="
+  become: true
+  when: not phpfpm_exporter_version_exists.stat.exists
+  tags:
+    - prometheus
+
 - name: Prometheus PHP-FPM Exporter | unpack distribution
   ansible.builtin.unarchive:
     src: "/tmp/phpfpm_exporter-{{ prometheus_phpfpm_exporter_version }}.linux-amd64.tar.gz"
     dest: "{{ prometheus_exporters_dir }}/phpfpm_exporter-{{ prometheus_phpfpm_exporter_version }}.linux-amd64"
-    creates: "{{ prometheus_exporters_dir }}/phpfpm_exporter-{{ prometheus_phpfpm_exporter_version }}.linux-amd64/php-fpm-exporter"
+    creates: "{{ prometheus_exporters_dir }}/phpfpm_exporter-{{ prometheus_phpfpm_exporter_version }}.linux-amd64/php-fpm_exporter"
     remote_src: true
   become: true
   when: not phpfpm_exporter_version_exists.stat.exists
@@ -38,7 +50,7 @@
 
 - name: Prometheus PHP-FPM Exporter | link exporter binary to expected name
   ansible.builtin.file:
-    src: "{{ prometheus_exporters_dir }}/phpfpm_exporter-{{ prometheus_phpfpm_exporter_version }}.linux-amd64/php-fpm-exporter"
+    src: "{{ prometheus_exporters_dir }}/phpfpm_exporter-{{ prometheus_phpfpm_exporter_version }}.linux-amd64/php-fpm_exporter"
     dest: "{{ prometheus_exporters_dir }}/phpfpm_exporter-{{ prometheus_phpfpm_exporter_version }}.linux-amd64/phpfpm_exporter"
     state: link
     owner: "{{ phpfpm_exporter_user }}"
