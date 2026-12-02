@@ -1,7 +1,49 @@
 ---
-# Converge installs a focused subset for fast, reliable acceptance:
-# node_exporter (binary sanity) + redis_exporter (alternate layout).
-# The full 17-exporter default list remains in defaults/main.yml for real use.
+# Acceptance-testing set: every exporter that can run against the compose
+# targets (molecule/default/files/docker-compose.yml) + standalone ones.
+# DB/service-dependent exporters get real scrape targets on 127.0.0.1.
+# CloudWatch + ECS are excluded (need AWS); proxysql + monit have special
+# handling below (monit = native package, proxysql = admin iface target).
+# The full 18-exporter default list stays in defaults/main.yml for real use.
 prometheus_exporters:
-  - name: node
-  - name: redis
+
+  - name: node                    # standalone
+  - name: redis                   # target: redis:6379
+    parameters: "--redis.addr 127.0.0.1:6379"
+  - name: memcached               # target: memcached:11211
+    parameters: "--memcached.address 127.0.0.1:11211"
+  - name: mysqld                  # target: mysql:3306
+    parameters: >-
+      --mysqld.address 127.0.0.1:3306
+      --mysqld.username root --mysqld.password exportertest
+  - name: postgres                # target: postgres:5432
+    parameters: >-
+      --data-source-name
+      "postgresql://exportertest:exportertest@127.0.0.1:5432/exportertest?sslmode=disable"
+  - name: mongodb                 # target: mongo:27017
+    parameters: "--mongodb.uri mongodb://127.0.0.1:27017/admin"
+  - name: elasticsearch           # NO live target: ES 8.x OOMs on 2048MB VMs
+    parameters: "--es.uri http://127.0.0.1:9200"
+  - name: nginx                   # target: nginx stub_status 8113 (default params)
+  - name: apache                  # target: httpd server-status 8080
+    parameters: "--scrape_uri http://127.0.0.1:8080/server-status?auto"
+  - name: phpfpm                  # target: php-fpm status via fcgi :9000
+    parameters: ""
+    startup:
+      env:
+        PHP_FPM_SCRAPE_URIS: "tcp://127.0.0.1:9000/status"
+        PHP_FPM_FIX_PROCESS_COUNT: "true"
+  - name: blackbox                # standalone prober; config via files below
+    parameters: >-
+      --config.file /etc/prometheus/exporters/blackbox_exporter.yml
+  - name: ssl                     # standalone prober, no config needed
+    parameters: "--web.listen-address :9219"
+  - name: cadvisor                # standalone (root)
+  - name: monit                  # target: monit httpd on 2812 (native pkg)
+    parameters: ""
+    monit_scrape_uri: "http://127.0.0.1:2812/_status?format=xml"
+    monit_user: admin
+    monit_password: monit
+  - name: sql                     # target: mysql via config file below
+    parameters: >-
+      --config.file /etc/prometheus/exporters/sql_exporter.yml

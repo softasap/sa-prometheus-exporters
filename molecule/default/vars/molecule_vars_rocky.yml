@@ -1,0 +1,10 @@
+---
+# rocky9 acceptance set: standalone exporters only (no docker compose
+# targets on EL — sa_docker has no RedHat path; see converge.yml).
+prometheus_exporters:
+  - name: node
+  - name: blackbox
+    parameters: "--config.file /etc/prometheus/exporters/blackbox_exporter.yml"
+  - name: ssl
+    parameters: "--web.listen-address :9219"
+  - name: cadvisor

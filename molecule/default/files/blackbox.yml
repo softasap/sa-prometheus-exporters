@@ -1,0 +1,9 @@
+# blackbox_exporter config for molecule acceptance (probing the VM itself
+# and the compose nginx over 127.0.0.1; ip4 preferred — VMs have no v6 route).
+modules:
+  http_2xx:
+    prober: http
+    http:
+      preferred_ip_protocol: ip4
+  tcp_connect:
+    prober: tcp

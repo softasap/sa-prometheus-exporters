@@ -1,9 +1,19 @@
 ---
-# Verify playbook. Runs as part of `molecule test` after converge + idempotence.
+# Verify playbook: ACCEPTANCE suite. Runs via molecule's SSH inventory
+# after converge + idempotence. Asserts every exporter installed by the
+# molecule set actually SERVES METRICS (or answers probes), not just that
+# binaries exist. rocky9 runs a reduced set (see
+# molecule_vars.yml / converge.yml: docker targets are Debian-family only;
+# sa_docker has no RedHat path — monit/compose targets absent there).
 - name: Verify role under test
   hosts: all
   gather_facts: true
   become: true
+  vars:
+    # verify runs OUTSIDE role context — role defaults are not visible.
+    # These mirror defaults/main.yml of the role.
+    exporters_dir: /opt/prometheus/exporters
+    scrape_timeout: "10"
   tasks:
     - name: Verify | Display role under test
       ansible.builtin.debug:
@@ -12,7 +22,7 @@
     - name: Verify | Gather service facts
       ansible.builtin.service_facts:
 
-    - name: Verify | Assert exporter services are running
+    - name: Verify | Assert exporter services are running (Debian family)
       ansible.builtin.assert:
         that:
           - "'prometheus-exporter-node.service' in ansible_facts.services"
@@ -20,29 +30,227 @@
           - "'prometheus-exporter-redis.service' in ansible_facts.services"
           - ansible_facts.services['prometheus-exporter-redis.service'].state == 'running'
         fail_msg: "Exporter services are not running"
+      when: ansible_os_family == 'Debian'
 
-    - name: Verify | node_exporter reports its version
-      ansible.builtin.shell: /opt/prometheus/exporters/node_exporter/node_exporter --version 2>&1
-      register: node_version
-      changed_when: false
+    # ------------------------------------------------------------------
+    # Live scrape: node (9100), redis (9121), memcached (9150),
+    # mysqld (9104), postgres (9187), mongodb (9216), elasticsearch (9114),
+    # nginx (9113), apache (9117), phpfpm (9190), sql (9239), monit (9389)
+    # ------------------------------------------------------------------
+    - name: Verify | Scrape exporters /metrics
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ item.port }}/metrics"
+        return_content: true
+        timeout: "{{ scrape_timeout | int }}"
+      register: exporter_metrics
+      failed_when: false
+      loop:
+        - { name: node, port: 9100, marker: node_cpu }
+        - { name: redis, port: 9121, marker: redis_up }
+        - { name: memcached, port: 9150, marker: memcached_up }
+        - { name: mysqld, port: 9104, marker: mysql_up }
+        - { name: postgres, port: 9187, marker: pg_up }
+        - { name: mongodb, port: 9216, marker: mongodb_up }
+        - { name: nginx, port: 9113, marker: nginx_up }
+        - { name: apache, port: 9117, marker: apache_up }
+        - { name: phpfpm, port: 9190, marker: phpfpm_active_processes }
+        - { name: sql, port: 9239, marker: molecule_up }
+        - { name: monit, port: 9389, marker: monit_up }
+      when: ansible_os_family == 'Debian'
 
-    - name: Verify | Assert node_exporter version matches pin
+    - name: Verify | Assert live metrics served (Debian family)
       ansible.builtin.assert:
         that:
-          - "'1.13.1' in node_version.stdout"
-        fail_msg: "node_exporter version mismatch: {{ node_version.stdout }}"
+          - exporter_metrics.results | selectattr('status', 'defined')
+             | selectattr('status', '==', 200) | list | length == 11
+          - >-
+            exporter_metrics.results
+            | selectattr('content', 'defined')
+            | selectattr('content', 'search', item.marker) | list | length >= 1
+        fail_msg: >-
+          {{ item.name }} exporter failed acceptance:
+          marker {{ item.marker }} not found in any 200 response
+        success_msg: "{{ item.name }} exporter serves live metrics"
+      loop: >-
+        [{ name: node, marker: node_cpu },
+         { name: redis, marker: redis_up },
+         { name: memcached, marker: memcached_up },
+         { name: mysqld, marker: mysql_up },
+         { name: postgres, marker: pg_up },
+         { name: mongodb, marker: mongodb_up },
+         { name: nginx, marker: nginx_up },
+         { name: apache, marker: apache_up },
+         { name: phpfpm, marker: phpfpm_active_processes },
+         { name: sql, marker: molecule_up },
+         { name: monit, marker: monit_up }]
+      loop_control:
+        label: "{{ item.name }}"
+      when: ansible_os_family == 'Debian'
 
-    - name: Verify | redis_exporter reports its version
-      ansible.builtin.shell: /opt/prometheus/exporters/redis_exporter/redis_exporter --version 2>&1
-      register: redis_version
-      changed_when: false
+    # rocky9: standalone exporters only
+    - name: Verify | Scrape standalone exporters /metrics (rocky9)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ item.port }}/metrics"
+        return_content: true
+        timeout: "{{ scrape_timeout | int }}"
+      register: rocky_metrics
+      failed_when: false
+      loop:
+        - { name: node, port: 9100, marker: node_cpu }
+        - { name: blackbox, port: 9115, marker: blackbox_ }
+        - { name: ssl, port: 9219, marker: ssl_ }
+      when: ansible_os_family == 'RedHat'
 
-    - name: Verify | Assert redis_exporter version matches pin
+    - name: Verify | Assert live metrics served (rocky9)
       ansible.builtin.assert:
         that:
-          - "'1.99.0' in redis_version.stdout"
-        fail_msg: "redis_exporter version mismatch: {{ redis_version.stdout }}"
+          - rocky_metrics.results | selectattr('status', 'defined')
+             | selectattr('status', '==', 200) | list | length == 3
+          - >-
+            rocky_metrics.results
+            | selectattr('content', 'defined')
+            | selectattr('content', 'search', item.marker) | list | length >= 1
+        fail_msg: >-
+          {{ item.name }} exporter failed acceptance:
+          marker {{ item.marker }} not found in any 200 response
+        success_msg: "{{ item.name }} exporter serves live metrics"
+      loop: >-
+        [{ name: node, marker: node_cpu },
+         { name: blackbox, marker: blackbox_ },
+         { name: ssl, marker: ssl_ }]
+      loop_control:
+        label: "{{ item.name }}"
+      when: ansible_os_family == 'RedHat'
 
+    # ------------------------------------------------------------------
+    # Probe-style exporters: blackbox /probe, ssl /probe, cadvisor
+    # ------------------------------------------------------------------
+    - name: Verify | Blackbox probe of local nginx stub (Debian family)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9115/probe?target=http://127.0.0.1:8113/stub_status&module=http_2xx"
+        return_content: true
+        timeout: "{{ scrape_timeout | int }}"
+      register: blackbox_probe
+      failed_when: false
+      when: ansible_os_family == 'Debian'
+
+    - name: Verify | Assert blackbox probe succeeded (Debian family)
+      ansible.builtin.assert:
+        that:
+          - blackbox_probe.status == 200
+          - "'probe_success 1' in blackbox_probe.content"
+        fail_msg: "blackbox http_2xx probe did not succeed: {{ blackbox_probe.content | default('') }}"
+        success_msg: "blackbox probe target 200 OK"
+      when: ansible_os_family == 'Debian'
+
+    - name: Verify | Blackbox tcp_connect probe (all platforms)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9115/probe?target=127.0.0.1:9100&module=tcp_connect"
+        return_content: true
+        timeout: "{{ scrape_timeout | int }}"
+      register: blackbox_tcp
+      failed_when: false
+
+    - name: Verify | Assert blackbox tcp probe succeeded
+      ansible.builtin.assert:
+        that:
+          - blackbox_tcp.status == 200
+          - "'probe_success 1' in blackbox_tcp.content"
+        fail_msg: "blackbox tcp_connect probe did not succeed: {{ blackbox_tcp.content | default('') }}"
+        success_msg: "blackbox tcp probe succeeded"
+
+    - name: Verify | SSL probe endpoint answers (all platforms)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9219/probe?target=127.0.0.1:9100"
+        return_content: true
+        timeout: "{{ scrape_timeout | int }}"
+      register: ssl_probe
+      failed_when: false
+
+    - name: Verify | Assert ssl exporter probe endpoint answers
+      ansible.builtin.assert:
+        that:
+          - ssl_probe.status == 200
+          - "'probe_ssl_' in ssl_probe.content or 'probe_success' in ssl_probe.content"
+        fail_msg: "ssl_exporter probe endpoint did not answer: status={{ ssl_probe.status | default('none') }}"
+        success_msg: "ssl_exporter probe endpoint answers"
+
+    - name: Verify | Scrape cadvisor /metrics (all platforms, root service)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9280/metrics"
+        return_content: true
+        timeout: "{{ scrape_timeout | int }}"
+      register: cadvisor_metrics
+      failed_when: false
+
+    - name: Verify | Assert cadvisor serves metrics
+      ansible.builtin.assert:
+        that:
+          - cadvisor_metrics.status == 200
+          - "'container_' in cadvisor_metrics.content"
+        fail_msg: "cadvisor failed acceptance: status={{ cadvisor_metrics.status | default('none') }}"
+        success_msg: "cadvisor serves container metrics"
+
+    # ------------------------------------------------------------------
+    # Version pins (all platforms)
+    # ------------------------------------------------------------------
+    - name: Verify | Exporter versions match pins
+      ansible.builtin.shell: >-
+        {{ exporters_dir }}/{{ item.dir }}/{{ item.bin }} --version 2>&1
+      register: exporter_versions
+      changed_when: false
+      loop:
+        - { name: node, dir: node_exporter, bin: node_exporter, pin: "1.13.1" }
+        - { name: redis, dir: redis_exporter, bin: redis_exporter, pin: "1.99.0" }
+        - { name: blackbox, dir: blackbox_exporter, bin: blackbox_exporter, pin: "0.29.1" }
+        - { name: ssl, dir: ssl_exporter, bin: ssl_exporter, pin: "2.4.3" }
+        - { name: mysqld, dir: mysqld_exporter, bin: mysqld_exporter, pin: "0.21.0" }
+        - { name: postgres, dir: postgres_exporter, bin: postgres_exporter, pin: "0.21.1" }
+        - { name: mongodb, dir: mongodb_exporter, bin: mongodb_exporter, pin: "0.55.0" }
+        - { name: memcached, dir: memcached_exporter, bin: memcached_exporter, pin: "0.18.0" }
+        - { name: nginx, dir: nginx_exporter, bin: nginx_exporter, pin: "1.5.3" }
+        - { name: apache, dir: apache_exporter, bin: apache_exporter, pin: "1.1.3" }
+        - { name: monit, dir: monit_exporter, bin: monit_exporter, pin: "0.0.2" }
+        - { name: sql, dir: sql_exporter, bin: sql_exporter, pin: "0.24.14" }
+        - { name: elasticsearch, dir: elasticsearch_exporter, bin: elasticsearch_exporter, pin: "1.11.0" }
+        - { name: phpfpm, dir: phpfpm_exporter, bin: php-fpm_exporter, pin: "2.2.0" }
+      when: ansible_os_family == 'Debian'
+
+    - name: Verify | Assert versions (Debian family)
+      ansible.builtin.assert:
+        that:
+          - item.item.pin in item.stdout
+        fail_msg: "{{ item.item.name }} version mismatch: {{ item.stdout }}"
+        success_msg: "{{ item.item.name }} {{ item.item.pin }} pinned OK"
+      loop: "{{ exporter_versions.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name | default('n/a') }}"
+      when: ansible_os_family == 'Debian'
+
+    - name: Verify | Standalone versions (rocky9)
+      ansible.builtin.shell: >-
+        {{ exporters_dir }}/{{ item.dir }}/{{ item.bin }} --version 2>&1
+      register: rocky_versions
+      changed_when: false
+      loop:
+        - { name: node, dir: node_exporter, bin: node_exporter, pin: "1.13.1" }
+        - { name: blackbox, dir: blackbox_exporter, bin: blackbox_exporter, pin: "0.29.1" }
+        - { name: ssl, dir: ssl_exporter, bin: ssl_exporter, pin: "2.4.3" }
+      when: ansible_os_family == 'RedHat'
+
+    - name: Verify | Assert versions (rocky9)
+      ansible.builtin.assert:
+        that:
+          - item.item.pin in item.stdout
+        fail_msg: "{{ item.item.name }} version mismatch: {{ item.stdout }}"
+      loop: "{{ rocky_versions.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name | default('n/a') }}"
+      when: ansible_os_family == 'RedHat'
+
+    # ------------------------------------------------------------------
+    # Config layout
+    # ------------------------------------------------------------------
     - name: Verify | Exporter config files exist
       ansible.builtin.stat:
         path: "/etc/prometheus/exporters/{{ item }}_exporter"
@@ -50,6 +258,8 @@
       loop:
         - node
         - redis
+        - blackbox
+        - ssl
 
     - name: Verify | Assert config files are present
       ansible.builtin.assert:

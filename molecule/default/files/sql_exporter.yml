@@ -1,0 +1,23 @@
+# sql_exporter (burningalchemist) config for molecule acceptance:
+# scrapes the compose mysql container the same way mysqld_exporter does.
+# Format: https://github.com/burningalchemist/sql_exporter/blob/main/queries.yaml
+global:
+  scrape_timeout_offset: 200ms
+  min_interval: 0s
+  max_connections: 3
+  max_idle_connections: 3
+
+target:
+  jobs:
+    - name: "molecule_mysql"
+      collectors: [molecule_col]
+      data_source_name: "root:exportertest@tcp(127.0.0.1:3306)/"
+
+collectors:
+  - collector_name: molecule_col
+    metrics:
+      - metric_name: molecule_up
+        type: gauge
+        help: "1 = mysql target reachable"
+        values: [1]
+        key_labels: []

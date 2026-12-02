@@ -26,6 +26,18 @@
   tags:
     - prometheus
 
+- name: Prometheus proxysql Exporter | create versioned directory
+  ansible.builtin.file:
+    path: "{{ prometheus_exporters_dir }}/proxysql_exporter-{{ prometheus_proxysql_exporter_version }}.linux-amd64"
+    state: directory
+    owner: "{{ proxysql_exporter_user }}"
+    group: "{{ proxysql_exporter_group }}"
+    mode: "u=rwx,g=rx,o="
+  become: true
+  when: not proxysql_exporter_version_exists.stat.exists
+  tags:
+    - prometheus
+
 - name: Prometheus proxysql Exporter | unpack distribution
   ansible.builtin.unarchive:
     src: "/tmp/proxysql_exporter-{{ prometheus_proxysql_exporter_version }}.linux-amd64.tar.gz"

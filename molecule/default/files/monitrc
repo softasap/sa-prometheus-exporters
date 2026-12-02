@@ -1,0 +1,14 @@
+# monit httpd for molecule acceptance (monit_exporter scrapes :2812/_status)
+set daemon 30
+# Debian/Ubuntu ship a hardened monit.service (ProtectSystem=strict,
+# ProtectHome=yes): id/state must live under /var/lib/monit — the
+# compiled-in /root/.monit.* defaults are unwritable and the daemon
+# exits 1 immediately.
+set idfile /var/lib/monit/id
+set statefile /var/lib/monit/state
+set httpd port 2812
+    use address 127.0.0.1
+    allow admin:monit
+    allow localhost
+
+check system molecule-acceptance

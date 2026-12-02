@@ -26,6 +26,18 @@
   tags:
     - prometheus
 
+- name: Prometheus ssl Exporter | create versioned directory
+  ansible.builtin.file:
+    path: "{{ prometheus_exporters_dir }}/ssl_exporter-{{ prometheus_ssl_exporter_version }}.linux-amd64"
+    state: directory
+    owner: "{{ ssl_exporter_user }}"
+    group: "{{ ssl_exporter_group }}"
+    mode: "u=rwx,g=rx,o="
+  become: true
+  when: not ssl_exporter_version_exists.stat.exists
+  tags:
+    - prometheus
+
 - name: Prometheus ssl Exporter | unpack distribution
   ansible.builtin.unarchive:
     src: "/tmp/ssl_exporter-{{ prometheus_ssl_exporter_version }}.linux-amd64.tar.gz"
@@ -33,7 +45,6 @@
     creates: "{{ prometheus_exporters_dir }}/ssl_exporter-{{ prometheus_ssl_exporter_version }}.linux-amd64/ssl_exporter"
     remote_src: true
   become: true
-  become_user: "{{ ssl_exporter_user }}"
   when: not ssl_exporter_version_exists.stat.exists
   tags:
     - prometheus
