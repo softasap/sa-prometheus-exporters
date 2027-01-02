@@ -6,18 +6,26 @@ driver:
 platforms:
   - name: ubuntu2404
     image: "geerlingguy/docker-ubuntu2404-ansible:latest"
-    command: ${MOLECULE_DOCKER_COMMAND:-""}
-    volumes:
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
-    cgroupns_mode: host
+    # Safe systemd-in-container recipe (cgroup v2) — see sa-A-sample AGENTS.md
+    # "Docker scenario: host isolation": never bind host /sys/fs/cgroup and
+    # never use cgroupns_mode: host (containerized systemd can kill host
+    # services — observed host reboots). The wrapper mounts a fresh cgroup2
+    # inside the private cgroup namespace, confined to this container's scope.
+    command: ${MOLECULE_DOCKER_COMMAND:-/bin/sh -c 'mount -t cgroup2 cgroup /sys/fs/cgroup && exec /sbin/init'}
+    command_handling: correct
+    cgroupns_mode: private
     privileged: true
     pre_build_image: true
   - name: ubuntu2604
     image: "geerlingguy/docker-ubuntu2604-ansible:latest"
-    command: ${MOLECULE_DOCKER_COMMAND:-""}
-    volumes:
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
-    cgroupns_mode: host
+    # Safe systemd-in-container recipe (cgroup v2) — see sa-A-sample AGENTS.md
+    # "Docker scenario: host isolation": never bind host /sys/fs/cgroup and
+    # never use cgroupns_mode: host (containerized systemd can kill host
+    # services — observed host reboots). The wrapper mounts a fresh cgroup2
+    # inside the private cgroup namespace, confined to this container's scope.
+    command: ${MOLECULE_DOCKER_COMMAND:-/bin/sh -c 'mount -t cgroup2 cgroup /sys/fs/cgroup && exec /sbin/init'}
+    command_handling: correct
+    cgroupns_mode: private
     privileged: true
     pre_build_image: true
 provisioner:
